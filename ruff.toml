@@ -15,4 +15,6 @@ ignore = [
 ]
 
 [lint.per-file-ignores]
-"tests/**" = ["B011"]
+# Tests freely use Path/os.path inside async functions to assert on
+# files written by the code under test — that's not real blocking I/O.
+"tests/**" = ["B011", "ASYNC240"]

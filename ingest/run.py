@@ -18,7 +18,17 @@ import asyncio
 import os
 import sys
 
+import structlog
 from dotenv import load_dotenv
+
+from db import acquire
+from db.reference_prices import upsert_many
+from db.schema import init_schema
+
+from . import open_food_facts, usda_fdc
+from .normalize import PriceObservation, aggregate
+
+log = structlog.get_logger("pricing_intel.ingest.run")
 
 VALID_SOURCES = ("apify", "off", "usda")
 
@@ -58,13 +68,52 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+async def _fetch(*, source: str, category: str, region: str) -> tuple[str, list[PriceObservation]]:
+    if source == "off":
+        return await open_food_facts.fetch_for_category(category=category, region=region)
+    if source == "usda":
+        return await usda_fdc.fetch_for_category(category=category)
+    if source == "apify":
+        # Phase 1 implementation pending; budget guard + actor wiring lands
+        # in a follow-up commit. Don't accidentally spend money.
+        raise NotImplementedError("apify ingest not yet enabled")
+    raise ValueError(f"unknown source {source!r}")
+
+
 async def _run_cell(*, source: str, category: str, region: str, dry_run: bool) -> int:
-    """Dispatch to the right source module. Returns rows-written count."""
-    # Stubs — Phase 1 implementation lands the real wiring.
-    raise NotImplementedError(
-        f"ingest.run — Phase 1 not yet implemented "
-        f"(source={source} category={category} region={region} dry_run={dry_run})"
+    if dry_run:
+        os.environ["DRY_RUN"] = "true"
+
+    raw_path, observations = await _fetch(source=source, category=category, region=region)
+    rows = aggregate(observations)
+
+    if not rows:
+        log.warning(
+            "ingest.no_rows",
+            source=source,
+            category=category,
+            region=region,
+            raw_path=raw_path,
+            observations=len(observations),
+            message=(
+                "No reference_prices rows produced. Either too few observations "
+                "(MIN_OBSERVATIONS_PER_CELL) or the source emits no prices."
+            ),
+        )
+        return 0
+
+    async with acquire() as (conn, dialect):
+        await init_schema(conn, dialect)
+        await upsert_many(conn, dialect, rows)
+    log.info(
+        "ingest.rows_written",
+        source=source,
+        category=category,
+        region=region,
+        raw_path=raw_path,
+        rows=len(rows),
     )
+    return len(rows)
 
 
 def main(argv: list[str] | None = None) -> int:
