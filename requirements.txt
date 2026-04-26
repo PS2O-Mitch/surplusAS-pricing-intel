@@ -1,0 +1,27 @@
+# Top-level runtime dependencies for surplusAS-pricing-intel.
+# Run: python -m venv .venv && .venv\Scripts\pip install -r requirements.txt
+
+# Config
+python-dotenv>=1.0.0
+
+# Cloud SQL access (mirrors SurplusAS-API-2.0 — async-first, no cloud-sql-proxy)
+cloud-sql-python-connector[asyncpg]>=1.18
+asyncpg>=0.30
+
+# HTTP client for Open Food Facts and USDA FoodData Central
+httpx>=0.27
+
+# Apify
+apify-client>=1.8
+
+# GCS landing for raw ingest payloads
+google-cloud-storage>=2.18
+
+# Schemas
+pydantic>=2.9
+
+# Logging (mirrors API-2.0 structlog-style)
+structlog>=24.4
+
+# Retry / backoff
+tenacity>=9.0
