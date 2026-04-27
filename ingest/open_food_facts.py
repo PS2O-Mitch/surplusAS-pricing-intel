@@ -1,21 +1,26 @@
 """Open Food Facts → grocery price observations.
 
-Uses the Open Prices project (https://prices.openfoodfacts.org), which is
-the actual price-bearing arm of OFF. Plain product data on OFF itself has
-no prices.
+Uses the Open Prices project (https://prices.openfoodfacts.org), which
+is the actual price-bearing arm of OFF. Plain product data on OFF
+itself has no prices.
+
+API quirks discovered in live testing (2026-04-26):
+  - The `categories_tags` query param is silently ignored — passing it
+    returns the unfiltered global dump.
+  - All `location_country` / `osm_address_country_code` shapes return
+    zero items.
+  - The only working filter that narrows results is `currency`.
+  - Top-level `category_tag` on price items is empty for ~99.9% of
+    rows; the populated category data lives on the nested
+    `product.categories_tags` field instead.
+
+Strategy: filter the API call by `currency` (USD for the US market)
+and do the SurplusAS-9-category match post-fetch against
+`product.categories_tags`. Yields ~31% of USD items into our schema.
 
 API: GET https://prices.openfoodfacts.org/api/v1/prices
-  query params: page, size, location_country, ...
+  query params: currency, size, page
   returns: { "items": [...], "page", "size", "total" }
-
-Each price item has at least: price (float), currency, date, product_code,
-product_categories_tags (list[str], OFF taxonomy like "en:dairies"),
-location: { country: ... }.
-
-Region handling: callers pass an ISO/region code from the SurplusAS
-9-category world (e.g. "US-NY", "US", "NO", "GB"). The first segment is
-the ISO country code; sub-region filtering isn't supported by Open
-Prices, so we filter to country and keep tier=None.
 """
 
 from __future__ import annotations
@@ -38,33 +43,42 @@ log = structlog.get_logger("pricing_intel.ingest.off")
 
 OFF_PRICES_API = "https://prices.openfoodfacts.org/api/v1/prices"
 PAGE_SIZE = 100
-MAX_PAGES = 20  # 2_000 observations max per call; tighten/loosen as we learn
+MAX_PAGES = 30  # 3_000 USD-priced items max per call; pre-category-filter
 
 # Mapping from the SurplusAS 9-category enum to OFF taxonomy tags.
-# Keep this conservative — easier to broaden than to retract once we've
-# calibrated coefficients against a category. Multiple tags are OR'd in
-# the OFF query (`categories_tags=tag1,tag2`).
-SURPLUSAS_TO_OFF_TAGS: dict[str, tuple[str, ...]] = {
-    "produce": ("en:fruits", "en:vegetables"),
-    "dairy": ("en:dairies",),
-    "bakery": ("en:bakery-products",),
-    "beverage": ("en:beverages",),
-    "frozen": ("en:frozen-foods",),
-    "packaged_goods": ("en:groceries",),
+# Each item's `product.categories_tags` is the deepest applicable
+# product taxonomy (e.g. "en:potato-crisps") plus all parents. We match
+# against the parents we list here and accept whichever item touches
+# any tag in the set.
+SURPLUSAS_TO_OFF_TAGS: dict[str, frozenset[str]] = {
+    "produce": frozenset({"en:fruits", "en:vegetables"}),
+    "dairy": frozenset({"en:dairies"}),
+    "bakery": frozenset({"en:bakery-products"}),
+    "beverage": frozenset({"en:beverages"}),
+    "frozen": frozenset({"en:frozen-foods"}),
+    "packaged_goods": frozenset({"en:groceries"}),
     # OFF doesn't carve out "deli" or "prepared meal" cleanly; map them
     # to the closest tag and let coefficient calibration sort the rest.
-    "prepared_meal": ("en:meals",),
-    "deli": ("en:delicatessen",),
-    "mixed_bag": ("en:groceries",),
+    "prepared_meal": frozenset({"en:meals"}),
+    "deli": frozenset({"en:delicatessen"}),
+    "mixed_bag": frozenset({"en:groceries"}),
+}
+
+# Region → currency filter passed to the Open Prices API. The country
+# fields on the API are unreliable; currency is the only working
+# narrowing knob.
+REGION_TO_CURRENCY: dict[str, str] = {
+    "US": "USD",
+    "GB": "GBP",
+    "NO": "NOK",
 }
 
 
-def _country_from_region(region: str) -> str:
-    """Open Prices `location_country` filter expects an ISO-3166 alpha-2 code.
-
-    Callers pass `US`, `US-NY`, `NO`, `GB`, etc. Take the first segment.
-    """
-    return region.split("-", 1)[0].upper()
+def _currency_from_region(region: str) -> str | None:
+    """Take the first segment, look up its currency. None means we
+    don't know how to scope OFF to that region yet."""
+    country = region.split("-", 1)[0].upper()
+    return REGION_TO_CURRENCY.get(country)
 
 
 @retry(
@@ -81,16 +95,13 @@ async def _fetch_page(
     return resp.json()
 
 
-async def _fetch_all_items(*, category: str, region: str) -> list[dict[str, Any]]:
-    tags = SURPLUSAS_TO_OFF_TAGS.get(category)
-    if not tags:
-        raise ValueError(f"no OFF mapping for category {category!r}")
+async def _fetch_all_items(*, currency: str) -> list[dict[str, Any]]:
+    """Pull every USD-priced (or other-currency) item up to MAX_PAGES.
 
-    params: dict[str, Any] = {
-        "categories_tags": ",".join(tags),
-        "location_country": _country_from_region(region),
-        "size": PAGE_SIZE,
-    }
+    Pagination terminates when a short page comes back. Result is the
+    full unfiltered-by-category list — caller does the category match.
+    """
+    params: dict[str, Any] = {"currency": currency, "size": PAGE_SIZE}
     items: list[dict[str, Any]] = []
     async with httpx.AsyncClient(timeout=20) as client:
         for page in range(1, MAX_PAGES + 1):
@@ -102,16 +113,26 @@ async def _fetch_all_items(*, category: str, region: str) -> list[dict[str, Any]
     return items
 
 
+def _item_matches_category(item: dict[str, Any], target_tags: frozenset[str]) -> bool:
+    """Does the item's nested product belong to any of the target OFF tags?"""
+    product = item.get("product") or {}
+    if not isinstance(product, dict):
+        return False
+    item_tags = product.get("categories_tags") or []
+    if not isinstance(item_tags, list):
+        return False
+    return any(tag in target_tags for tag in item_tags)
+
+
 def _items_to_observations(
     items: list[dict[str, Any]], *, category: str, region: str
 ) -> list[PriceObservation]:
+    target_tags = SURPLUSAS_TO_OFF_TAGS[category]
     obs: list[PriceObservation] = []
     for item in items:
+        if not _item_matches_category(item, target_tags):
+            continue
         price = item.get("price")
-        # Open Prices is multi-currency. For v1 we trust the caller-provided
-        # region implies a currency the formula can use; cross-currency
-        # normalisation (Phase 1.5) is out of scope. Drop items with no
-        # numeric price.
         if not isinstance(price, (int, float)) or price <= 0:
             continue
         obs.append(
@@ -131,16 +152,46 @@ async def fetch_for_category(*, category: str, region: str) -> tuple[str, list[P
 
     Returns (raw_landing_path, observations). Caller normalizes and writes
     to `reference_prices` via the shared db helper.
+
+    Unsupported regions (no currency mapping) short-circuit with no
+    observations. Unsupported categories raise — those are caller bugs,
+    not data-shortcomings.
     """
-    items = await _fetch_all_items(category=category, region=region)
+    if category not in SURPLUSAS_TO_OFF_TAGS:
+        raise ValueError(f"no OFF mapping for category {category!r}")
+
+    currency = _currency_from_region(region)
+    if currency is None:
+        log.warning(
+            "off.unmapped_region",
+            region=region,
+            message="No currency mapping; can't scope OFF to this region",
+        )
+        path = await land(
+            source="off",
+            payload={
+                "category": category,
+                "region": region,
+                "skipped_reason": "no_currency_mapping",
+            },
+        )
+        return path, []
+
+    items = await _fetch_all_items(currency=currency)
     raw_path = await land(
         source="off",
-        payload={"category": category, "region": region, "items": items},
+        payload={
+            "category": category,
+            "region": region,
+            "currency": currency,
+            "items": items,
+        },
     )
     obs = _items_to_observations(items, category=category, region=region)
     log.info(
         "off.fetch_complete",
         category=category,
+        currency=currency,
         region=region,
         raw_path=raw_path,
         items_landed=len(items),

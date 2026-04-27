@@ -31,7 +31,16 @@ def _isolated_dry_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 async def test_off_dry_run_writes_reference_prices_row(
     monkeypatch: pytest.MonkeyPatch, _isolated_dry_run: Path
 ) -> None:
-    page = [{"price": 1.0 + 0.1 * i} for i in range(20)]
+    # Items must carry product.categories_tags matching the requested
+    # 9-cat — the API ignores categories filtering server-side, so OFF
+    # does the match post-fetch.
+    page = [
+        {
+            "price": 1.0 + 0.1 * i,
+            "product": {"categories_tags": ["en:dairies"]},
+        }
+        for i in range(20)
+    ]
 
     def fake_async_client(*_args: Any, **_kwargs: Any) -> httpx.AsyncClient:
         def handler(request: httpx.Request) -> httpx.Response:

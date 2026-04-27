@@ -78,10 +78,16 @@ def _country_state_from_region(region: str) -> tuple[str, str | None]:
 
     Returns (country, state_alpha_or_None). NASS Quickstats is US-only,
     so non-US regions yield no data — caller must short-circuit.
+
+    Three-segment regions (e.g. `US-FL-Hillsborough`) lose their county
+    granularity — NASS only ships state-level rows, so the same call is
+    made for any county within a state. Callers that store NASS data
+    should use a two-segment region code so the row tag matches what
+    NASS actually represents.
     """
-    parts = region.split("-", 1)
+    parts = region.split("-")
     country = parts[0].upper()
-    state = parts[1].upper() if len(parts) == 2 else None
+    state = parts[1].upper() if len(parts) >= 2 and len(parts[1]) == 2 else None
     return country, state
 
 
