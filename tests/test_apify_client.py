@@ -103,10 +103,11 @@ def _install_fake_client(
     monkeypatch.setitem(sys.modules, "apify_client", fake_module)
 
 
-async def test_price_range_parses_to_midpoint(
+async def test_price_field_numeric_range_parses_to_midpoint(
     monkeypatch: pytest.MonkeyPatch, _dry_run: Path
 ) -> None:
-    items = [{"price": "$$", "priceRange": "$10–20", "title": "Joe's Pizza"}]
+    """The compass crawler returns numeric ranges in `price` itself."""
+    items = [{"price": "$10–20", "title": "Joe's Pizza"}]
     recorder: dict[str, Any] = {}
     _install_fake_client(monkeypatch, recorder=recorder, items=items)
 
@@ -118,6 +119,29 @@ async def test_price_range_parses_to_midpoint(
     assert obs.price == 15.0
     assert obs.tier == "mid"
     assert obs.source == "apify"
+
+
+async def test_price_range_field_used_when_price_is_tier_only(
+    monkeypatch: pytest.MonkeyPatch, _dry_run: Path
+) -> None:
+    """If `price` is just "$$" with no number, fall back to `priceRange`."""
+    items = [{"price": "$$", "priceRange": "$10–20"}]
+    _install_fake_client(monkeypatch, recorder={}, items=items)
+    _path, observations = await ac.fetch_for_category(category="prepared_meal", region="US-NY")
+    assert len(observations) == 1
+    assert observations[0].price == 15.0
+    # Tier still derives from the $-count, not the range.
+    assert observations[0].tier == "mid"
+
+
+async def test_dollar_only_price_emits_no_observation_but_sets_tier(
+    monkeypatch: pytest.MonkeyPatch, _dry_run: Path
+) -> None:
+    """A "$$$" with no numeric data must NOT fabricate a price."""
+    items = [{"price": "$$$"}]
+    _install_fake_client(monkeypatch, recorder={}, items=items)
+    _path, observations = await ac.fetch_for_category(category="bakery", region="US-NY")
+    assert observations == []
 
 
 async def test_popular_dishes_each_emit_observations(
@@ -195,10 +219,16 @@ async def test_region_falls_back_to_raw_when_unmapped(
 
 
 def test_tier_derivation_pure_function() -> None:
+    # Plain $-count signals.
     assert ac._tier_from_price_field("$") == "cheap"
     assert ac._tier_from_price_field("$$") == "mid"
     assert ac._tier_from_price_field("$$$") == "upscale"
     assert ac._tier_from_price_field("$$$$") == "upscale"
+    # Numeric ranges (the compass crawler's actual format) bucket by midpoint.
+    assert ac._tier_from_price_field("$1–10") == "cheap"
+    assert ac._tier_from_price_field("$10–20") == "mid"
+    assert ac._tier_from_price_field("$20–30") == "upscale"
+    # Garbage in → None out.
     assert ac._tier_from_price_field("???") is None
     assert ac._tier_from_price_field(2) == "mid"
     assert ac._tier_from_price_field(None) is None

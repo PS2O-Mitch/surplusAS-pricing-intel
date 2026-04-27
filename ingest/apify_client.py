@@ -111,14 +111,32 @@ def _resolve_location(region: str) -> str:
 
 
 def _tier_from_price_field(price: Any) -> str | None:
-    """Derive cheap/mid/upscale from a $-count signal."""
-    if isinstance(price, str):
-        stripped = price.strip()
-        if stripped in DOLLAR_TO_TIER:
-            return DOLLAR_TO_TIER[stripped]
+    """Derive cheap/mid/upscale from a Google price signal.
+
+    The compass `crawler-google-places` actor returns the `price` field
+    in two flavors:
+      - Plain $-counts: "$", "$$", "$$$", "$$$$".
+      - Numeric ranges: "$10–20", "$1–10", "$20–30", "$100+".
+
+    Both reduce to a tier bucket. Numeric ranges go through the
+    midpoint and bucket by lower-bound thresholds tuned to typical
+    foodservice item prices.
+    """
     if isinstance(price, int) and 1 <= price <= 4:
         return DOLLAR_TO_TIER[(price * "$")]
-    return None
+    if not isinstance(price, str):
+        return None
+    stripped = price.strip()
+    if stripped in DOLLAR_TO_TIER:
+        return DOLLAR_TO_TIER[stripped]
+    midpoint = _parse_price_range_to_midpoint(stripped)
+    if midpoint is None:
+        return None
+    if midpoint < 10:
+        return "cheap"
+    if midpoint < 20:
+        return "mid"
+    return "upscale"
 
 
 def _parse_price_range_to_midpoint(value: Any) -> float | None:
@@ -143,23 +161,33 @@ def _item_to_observations(
 ) -> list[PriceObservation]:
     """Extract zero or more price observations from one GMaps place item.
 
-    The `price` field is a $-count tier, not a price. Numeric prices come
-    from `priceRange` (single midpoint observation) or from `popularDishes`
-    (one per priced dish).
+    Three numeric-price sources, in priority order:
+      1. `price` field as a numeric range (the compass crawler's primary
+         signal — "$10–20", "$1–10", etc.).
+      2. `priceRange` field (some actor variants put it here).
+      3. `popularDishes[*].price` (per-dish prices, one observation each).
+
+    Tier is derived from the same `price` field regardless of where the
+    numeric value came from. A row with only "$$" contributes a tier
+    label but no observation — that's intentional; we'd rather have no
+    row than a fabricated one.
     """
-    tier = _tier_from_price_field(item.get("price"))
+    raw_price = item.get("price")
+    tier = _tier_from_price_field(raw_price)
 
     out: list[PriceObservation] = []
 
-    range_price = _parse_price_range_to_midpoint(item.get("priceRange"))
-    if range_price is not None:
+    midpoint = _parse_price_range_to_midpoint(raw_price)
+    if midpoint is None:
+        midpoint = _parse_price_range_to_midpoint(item.get("priceRange"))
+    if midpoint is not None:
         out.append(
             PriceObservation(
                 category=category,
                 region=region,
                 tier=tier,
                 source="apify",
-                price=range_price,
+                price=midpoint,
             )
         )
 
