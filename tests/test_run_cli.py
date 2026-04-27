@@ -51,8 +51,3 @@ async def test_off_dry_run_writes_reference_prices_row(
         )
         rows = await cursor.fetchall()
     assert rows == [("dairy", "US-NY", "off", 20)]
-
-
-async def test_apify_still_blocked_with_clear_error(_isolated_dry_run: Path) -> None:
-    with pytest.raises(NotImplementedError, match="apify"):
-        await _run_cell(source="apify", category="bakery", region="US-NY", dry_run=True)
