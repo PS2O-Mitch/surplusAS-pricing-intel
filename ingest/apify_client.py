@@ -57,7 +57,17 @@ SURPLUSAS_TO_GMAPS_QUERIES: dict[str, tuple[str, ...]] = {
 # raw region code as the location string; that usually still works for
 # country-level queries but is best handled by adding the mapping
 # explicitly when expanding to new markets.
+#
+# Tampa Bay metro (Hillsborough / Pinellas / Pasco / Hernando) is the
+# primary ingest target — the first four county-level entries below.
+# Region codes follow the `US-<STATE>-<County>` convention, an extension
+# of the schema's "ISO country or US state" comment to give the formula
+# enough granularity to differentiate metros within a state.
 REGION_TO_LOCATION: dict[str, str] = {
+    "US-FL-Hillsborough": "Hillsborough County, FL, USA",
+    "US-FL-Pinellas": "Pinellas County, FL, USA",
+    "US-FL-Pasco": "Pasco County, FL, USA",
+    "US-FL-Hernando": "Hernando County, FL, USA",
     "US-NY": "New York, NY, USA",
     "US-CA": "California, USA",
     "US-TX": "Texas, USA",
