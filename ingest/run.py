@@ -25,7 +25,7 @@ from db import acquire
 from db.reference_prices import upsert_many
 from db.schema import init_schema
 
-from . import open_food_facts, usda_fdc
+from . import open_food_facts, usda_nass
 from .normalize import PriceObservation, aggregate
 
 log = structlog.get_logger("pricing_intel.ingest.run")
@@ -72,7 +72,7 @@ async def _fetch(*, source: str, category: str, region: str) -> tuple[str, list[
     if source == "off":
         return await open_food_facts.fetch_for_category(category=category, region=region)
     if source == "usda":
-        return await usda_fdc.fetch_for_category(category=category)
+        return await usda_nass.fetch_for_category(category=category, region=region)
     if source == "apify":
         # Phase 1 implementation pending; budget guard + actor wiring lands
         # in a follow-up commit. Don't accidentally spend money.

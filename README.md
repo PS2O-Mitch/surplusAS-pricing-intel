@@ -63,7 +63,9 @@ Before running an end-to-end ingest you need:
 - GCP project id + service account with Cloud SQL Client + GCS write
 - Cloud SQL connection name + DB credentials for the existing `surplusas`
   database (we add tables; we do not provision a new instance)
-- `USDA_FDC_API_KEY` (free; sign-up link in `.env.example`)
+- `USDA_NASS_API_KEY` (free; sign-up link in `.env.example`).
+  NASS gives producer/wholesale prices, not retail — see
+  `ingest/usda_nass.py` for the unit-filter and follow-up notes.
 
 ## Guardrails
 
