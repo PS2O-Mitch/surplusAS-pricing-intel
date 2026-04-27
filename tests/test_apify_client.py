@@ -169,7 +169,7 @@ async def test_max_items_and_usd_caps_propagated_from_env(
     monkeypatch: pytest.MonkeyPatch, _dry_run: Path
 ) -> None:
     monkeypatch.setenv("APIFY_MAX_ITEMS_PER_CELL", "25")
-    monkeypatch.setenv("APIFY_MAX_USD_PER_RUN", "0.10")
+    monkeypatch.setenv("APIFY_MAX_USD_PER_RUN", "0.75")
 
     recorder: dict[str, Any] = {}
     _install_fake_client(monkeypatch, recorder=recorder, items=[])
@@ -177,10 +177,23 @@ async def test_max_items_and_usd_caps_propagated_from_env(
     await ac.fetch_for_category(category="bakery", region="US-NY")
 
     assert recorder["max_items"] == 25
-    assert recorder["max_total_charge_usd"] == Decimal("0.10")
+    assert recorder["max_total_charge_usd"] == Decimal("0.75")
     # The same cap should also reach the actor's run_input so the actor
     # itself stops crawling at the limit (defense in depth).
     assert recorder["run_input"]["maxCrawledPlacesPerSearch"] == 25
+
+
+async def test_usd_cap_below_apify_floor_is_clamped_up(
+    monkeypatch: pytest.MonkeyPatch, _dry_run: Path
+) -> None:
+    """Apify rejects max_total_charge_usd < $0.50; we clamp instead of failing."""
+    monkeypatch.setenv("APIFY_MAX_USD_PER_RUN", "0.10")
+
+    recorder: dict[str, Any] = {}
+    _install_fake_client(monkeypatch, recorder=recorder, items=[])
+
+    await ac.fetch_for_category(category="bakery", region="US-NY")
+    assert recorder["max_total_charge_usd"] == Decimal("0.50")
 
 
 async def test_actor_id_overridable_via_env(

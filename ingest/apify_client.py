@@ -43,6 +43,11 @@ DEFAULT_ACTOR_ID = "compass/crawler-google-places"
 
 DEFAULT_MAX_ITEMS_PER_CELL = 100
 DEFAULT_MAX_USD_PER_RUN = Decimal("0.50")
+# Apify's API rejects max_total_charge_usd below this with
+# "Maximum cost per run is less than the allowed minimum of $0.50".
+# Per-cell effective spend below $0.50 has to come from `max_items`,
+# not the USD ceiling.
+APIFY_MIN_ALLOWED_USD = Decimal("0.50")
 
 # 9-category → GMaps search query. Conservative phrasing — broad
 # searches hit too many irrelevant places, narrow ones miss inventory.
@@ -99,7 +104,19 @@ def _max_items() -> int:
 
 def _max_usd() -> Decimal:
     raw = os.environ.get("APIFY_MAX_USD_PER_RUN")
-    return Decimal(raw) if raw else DEFAULT_MAX_USD_PER_RUN
+    requested = Decimal(raw) if raw else DEFAULT_MAX_USD_PER_RUN
+    if requested < APIFY_MIN_ALLOWED_USD:
+        log.warning(
+            "apify.usd_cap_clamped",
+            requested=str(requested),
+            clamped_to=str(APIFY_MIN_ALLOWED_USD),
+            message=(
+                "Apify rejects max_total_charge_usd below $0.50; clamping. "
+                "For lower effective per-cell spend, reduce APIFY_MAX_ITEMS_PER_CELL."
+            ),
+        )
+        return APIFY_MIN_ALLOWED_USD
+    return requested
 
 
 def _actor_id() -> str:
