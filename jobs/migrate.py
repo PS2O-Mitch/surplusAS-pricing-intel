@@ -24,6 +24,20 @@ from db.schema import init_schema
 log = structlog.get_logger("pricing_intel.jobs.migrate")
 
 
+async def _apply_and_close() -> int:
+    """Run init_schema and tear down the pool inside the same event loop.
+
+    Splitting these across two `asyncio.run(...)` calls leaves asyncpg's
+    pool with file descriptors tied to the closed first loop, which
+    surfaces as `RuntimeError: Event loop is closed` and unclosed
+    aiohttp sessions on exit.
+    """
+    try:
+        return await _apply()
+    finally:
+        await close_pool()
+
+
 async def _apply() -> int:
     async with acquire() as (conn, dialect):
         log.info("migrate.starting", dialect=dialect)
@@ -50,11 +64,7 @@ async def _apply() -> int:
 
 def main() -> int:
     load_dotenv()
-    try:
-        present = asyncio.run(_apply())
-    finally:
-        # Postgres pool needs explicit teardown so the script exits cleanly.
-        asyncio.run(close_pool())
+    present = asyncio.run(_apply_and_close())
     print(f"reference_prices + pricing_coefficients tables present: {present}/2")
     return 0 if present == 2 else 1
 

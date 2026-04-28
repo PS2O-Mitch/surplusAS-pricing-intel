@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 import structlog
 
+from db import close_pool
 from ingest.run import _run_cell
 
 log = structlog.get_logger("pricing_intel.jobs.grid")
@@ -46,6 +47,11 @@ async def run_grid(
     Per-result-priced sources (Apify) make parallel runs a budget-control
     hazard, and the free sources (OFF, NASS) are fast enough that serial
     is fine. Keeping a single execution path simpler.
+
+    Tears down the postgres pool on the way out so callers can wrap with
+    a single `asyncio.run(run_grid(...))` and still exit cleanly. (The
+    pool resources are tied to the calling event loop; closing in a
+    second `asyncio.run` after this returns would error.)
     """
     results: list[CellResult] = []
     total = len(categories) * len(regions)
@@ -88,6 +94,7 @@ async def run_grid(
                         error=str(exc),
                     )
                 )
+    await close_pool()
     return results
 
 

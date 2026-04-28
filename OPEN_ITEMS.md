@@ -11,15 +11,20 @@ infrastructure not yet wired.
 
 ### Go-live
 
-- [ ] Apply `sql/001_reference_prices.sql` + `sql/002_pricing_coefficients.sql`
-      to the existing Cloud SQL `surplusas` database
-- [ ] Run a single live ingest cell against Cloud SQL (no `--dry-run`)
-      and verify a row shows up via `psql` / Cloud Console
-- [ ] Provision the GCS landing bucket and run an Apify cell with
-      `DRY_RUN=false` to confirm raw payloads upload
-- [ ] Cloud Scheduler triggers for `jobs.refresh_apify`,
-      `jobs.refresh_off`, `jobs.refresh_nass` — quarterly cadence per
-      design doc. Lives under `infra/terraform/`.
+- [x] Apply `sql/001_reference_prices.sql` + `sql/002_pricing_coefficients.sql`
+      to the existing Cloud SQL `surplusas` database — applied
+      2026-04-27 via `jobs.migrate`; both tables present
+- [x] Run a single live ingest cell against Cloud SQL (no `--dry-run`) —
+      `(produce, US-FL, wholesale, usda)` row, n=19, p25/p50/p75 =
+      $0.237/$0.502/$0.588/lb wholesale
+- [x] Provision the GCS landing bucket
+      (`gs://ps2o-surplusas-pricing-intel`, us-central1, uniform IAM)
+      and confirm raw payloads upload
+- [ ] Run all three refresh drivers (`refresh_apify`, `refresh_off`,
+      `refresh_nass`) end-to-end against Cloud SQL + GCS to populate
+      the full Tampa Bay corpus in production
+- [ ] Cloud Scheduler triggers for the three refresh jobs — quarterly
+      cadence per design doc. Lives under `infra/terraform/`.
 - [ ] Cloud Run job container for the refresh entrypoints (Phase 3
       design but worth landing alongside Cloud Scheduler so the
       schedules have something to run)

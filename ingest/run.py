@@ -21,7 +21,7 @@ import sys
 import structlog
 from dotenv import load_dotenv
 
-from db import acquire
+from db import acquire, close_pool
 from db.reference_prices import upsert_many
 from db.schema import init_schema
 
@@ -114,12 +114,25 @@ async def _run_cell(*, source: str, category: str, region: str, dry_run: bool) -
     return len(rows)
 
 
+async def _run_and_close(*, source: str, category: str, region: str, dry_run: bool) -> int:
+    """Run one cell and tear the pool down inside the same event loop.
+
+    Postgres pool resources are tied to whichever loop opened them;
+    closing in a separate `asyncio.run(...)` triggers
+    "Event loop is closed" plus unclosed-aiohttp-session warnings.
+    """
+    try:
+        return await _run_cell(source=source, category=category, region=region, dry_run=dry_run)
+    finally:
+        await close_pool()
+
+
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     args = _parse_args(argv if argv is not None else sys.argv[1:])
     dry_run = args.dry_run or os.environ.get("DRY_RUN", "").lower() == "true"
     rows = asyncio.run(
-        _run_cell(
+        _run_and_close(
             source=args.source,
             category=args.category,
             region=args.region,
