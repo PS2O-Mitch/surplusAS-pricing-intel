@@ -53,34 +53,52 @@ def _row(*, commodity: str, value: str, unit: str = "$ / LB") -> dict[str, Any]:
     }
 
 
-async def test_per_lb_rows_pass_other_units_dropped(
-    monkeypatch: pytest.MonkeyPatch, _dry_run: Path
-) -> None:
-    """Per-LB rows are kept; CWT/BU/TON rows are dropped at normalisation."""
-    # One call per commodity in SURPLUSAS_TO_NASS_COMMODITIES["produce"] = 5.
-    # Hand back the same rows for each so totals are predictable.
-    apples_rows = [
-        _row(commodity="APPLES", value="1.50"),
-        _row(commodity="APPLES", value="1.60"),
-        _row(commodity="APPLES", value="50.00", unit="$ / CWT"),
-        _row(commodity="APPLES", value="999", unit="$ / TON"),
+async def test_units_convert_to_per_lb(monkeypatch: pytest.MonkeyPatch, _dry_run: Path) -> None:
+    """LB stays as-is, CWT divides by 100, TON by 2000, BOX is dropped."""
+    rows = [
+        _row(commodity="APPLES", value="1.50"),  # $/LB → 1.50
+        _row(commodity="APPLES", value="50.00", unit="$ / CWT"),  # → 0.50
+        _row(commodity="APPLES", value="2000", unit="$ / TON"),  # → 1.00
+        _row(commodity="APPLES", value="20", unit="$ / BOX"),  # dropped
+        _row(commodity="APPLES", value="40", unit="$ / BU"),  # dropped
     ]
-    other = [_row(commodity="OTHER", value="2.00")]
-
-    pages = [apples_rows, other, other, other, other]
+    # 6 commodities in the produce mapping → 6 pages.
+    pages = [rows] + [[] for _ in range(5)]
 
     def fake_async_client(*_a: Any, **_kw: Any) -> httpx.AsyncClient:
         return _REAL_ASYNC_CLIENT(transport=_mock_transport(pages))
 
     monkeypatch.setattr(usda_nass.httpx, "AsyncClient", fake_async_client)
 
-    raw_path, observations = await usda_nass.fetch_for_category(category="produce", region="US-NY")
-
-    assert Path(raw_path).is_file()
-    # 2 apples ($/LB) + 1 each from the other 4 commodities = 6.
-    assert len(observations) == 6
+    _raw_path, observations = await usda_nass.fetch_for_category(category="produce", region="US-NY")
+    prices = sorted(o.price for o in observations)
+    assert prices == [0.50, 1.00, 1.50]
     assert all(o.source == "usda" for o in observations)
-    assert all(o.tier is None for o in observations)
+    # NASS rows must be tagged wholesale so retail formulas can filter
+    # or apply a markup at lookup time.
+    assert all(o.tier == "wholesale" for o in observations)
+
+
+async def test_400_invalid_query_handled_as_empty(
+    monkeypatch: pytest.MonkeyPatch, _dry_run: Path
+) -> None:
+    """When NASS reports 400 'invalid query' for a commodity, skip it
+    rather than failing the cell. FL has no APPLES rows, for example."""
+
+    def handler(request) -> httpx.Response:
+        commodity = request.url.params.get("commodity_desc")
+        if commodity == "APPLES":
+            return httpx.Response(400, json={"error": ["bad request - invalid query"]})
+        return httpx.Response(200, json={"data": [_row(commodity=commodity, value="1.00")]})
+
+    def fake(*_a: Any, **_kw: Any) -> httpx.AsyncClient:
+        return _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(usda_nass.httpx, "AsyncClient", fake)
+
+    _raw_path, observations = await usda_nass.fetch_for_category(category="produce", region="US-FL")
+    # APPLES drops out, the other 5 each contribute 1 observation.
+    assert len(observations) == len(usda_nass.SURPLUSAS_TO_NASS_COMMODITIES["produce"]) - 1
 
 
 async def test_suppressed_value_sentinels_are_dropped(
@@ -94,7 +112,7 @@ async def test_suppressed_value_sentinels_are_dropped(
         _row(commodity="APPLES", value=""),
         _row(commodity="APPLES", value="2.50"),
     ]
-    pages = [rows] + [[] for _ in range(4)]
+    pages = [rows] + [[] for _ in range(5)]
 
     def fake_async_client(*_a: Any, **_kw: Any) -> httpx.AsyncClient:
         return _REAL_ASYNC_CLIENT(transport=_mock_transport(pages))
@@ -109,7 +127,7 @@ async def test_value_with_thousands_separator_parses(
     monkeypatch: pytest.MonkeyPatch, _dry_run: Path
 ) -> None:
     rows = [_row(commodity="APPLES", value="1,234.56")]
-    pages = [rows] + [[] for _ in range(4)]
+    pages = [rows] + [[] for _ in range(5)]
 
     def fake_async_client(*_a: Any, **_kw: Any) -> httpx.AsyncClient:
         return _REAL_ASYNC_CLIENT(transport=_mock_transport(pages))

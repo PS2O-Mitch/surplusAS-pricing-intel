@@ -16,10 +16,23 @@ choice given the API requirement; ERS bulk imports are a follow-up.
 
 Unit normalisation: NASS returns prices in mixed units ($/CWT, $/BU,
 $/TON, $/LB, $/BOX, ...). Mixing units in `reference_prices` would
-silently break the formula's math. We accept only `unit_desc == "$ / LB"`
-rows; everything else is dropped with a log line. That keeps semantics
-clean at the cost of leaving milk (CWT), wheat (BU), and many other
-commodities outside the corpus until a unit-conversion table lands.
+silently break the formula's math. We convert known mass units to
+$/LB at ingest:
+
+  - $/LB  : keep as-is
+  - $/CWT : divide by 100 (1 hundredweight = 100 lb)
+  - $/TON : divide by 2000 (1 short ton = 2000 lb)
+
+$/BOX is dropped because the box weight varies per commodity (orange
+field box ≈ 90 lb, tomato box varies, strawberry flat ≈ 8 lb). $/BU
+(bushel) likewise depends on the commodity (wheat 60 lb, corn 56 lb)
+and is dropped until a per-commodity conversion table lands.
+
+Empty-state handling: NASS returns 400 "bad request - invalid query"
+when a commodity isn't reported for the requested state (e.g.
+APPLES in FL — not commercially produced there). We treat that as
+"no data for this cell" and continue with the next commodity rather
+than failing the run.
 
 API: GET https://quickstats.nass.usda.gov/api/api_GET/
   query params: key, commodity_desc, statisticcat_desc=PRICE RECEIVED,
@@ -55,13 +68,18 @@ NASS_API = "https://quickstats.nass.usda.gov/api/api_GET/"
 # too narrow gives small samples. Five years is the calibration target.
 PRICE_LOOKBACK_YEARS = 5
 
-# Only this unit makes it into reference_prices. NASS rows in any other
-# unit are dropped — see module docstring.
-ACCEPTED_UNIT = "$ / LB"
+# Conversion table: unit_desc → divisor that takes the value to $/LB.
+# Units not in this table are dropped at normalisation. See module
+# docstring for why $/BOX and $/BU don't land here.
+UNIT_CONVERSION_TO_LB: dict[str, float] = {
+    "$ / LB": 1.0,
+    "$ / CWT": 100.0,  # hundredweight
+    "$ / TON": 2000.0,  # short ton
+}
 
-# Map SurplusAS 9-category to the NASS commodities where per-LB price
-# data is plausibly available. Kept narrow on purpose; widening is
-# better than retracting once Phase 3 has calibrated against the cell.
+# Map SurplusAS 9-category to the NASS commodities we'll ask about.
+# Some of these will 400 for any given state (e.g. APPLES doesn't
+# exist in FL data); the per-commodity loop catches that and moves on.
 SURPLUSAS_TO_NASS_COMMODITIES: dict[str, tuple[str, ...]] = {
     "produce": (
         "APPLES",
@@ -69,6 +87,7 @@ SURPLUSAS_TO_NASS_COMMODITIES: dict[str, tuple[str, ...]] = {
         "POTATOES",
         "ONIONS",
         "TOMATOES",
+        "STRAWBERRIES",
     ),
 }
 
@@ -126,6 +145,17 @@ async def _fetch_commodity(
         if "error" in data and "data" not in data:
             return []
         return data.get("data", [])
+    # 400 + "bad request - invalid query" is NASS's way of saying the
+    # commodity isn't reported for this (state, year) — empty result.
+    if resp.status_code == 400:
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = {}
+        errors = payload.get("error") or []
+        if any("invalid query" in str(e).lower() for e in errors):
+            log.info("nass.commodity_not_in_state", commodity=commodity, state=state_alpha)
+            return []
     resp.raise_for_status()
     return []
 
@@ -133,9 +163,12 @@ async def _fetch_commodity(
 def _row_to_observation(
     row: dict[str, Any], *, category: str, region: str
 ) -> PriceObservation | None:
-    if row.get("unit_desc") != ACCEPTED_UNIT:
+    divisor = UNIT_CONVERSION_TO_LB.get(row.get("unit_desc") or "")
+    if divisor is None:
         return None
-    raw_value = row.get("value")
+    # NASS sometimes uses lowercase "value" (the API's standard column),
+    # other endpoints capitalise it; check both.
+    raw_value = row.get("value") if isinstance(row.get("value"), str) else row.get("Value")
     if not isinstance(raw_value, str):
         return None
     cleaned = raw_value.replace(",", "").strip()
@@ -143,7 +176,7 @@ def _row_to_observation(
         # NASS uses these sentinels for suppressed / withheld values.
         return None
     try:
-        price = float(cleaned)
+        price = float(cleaned) / divisor
     except ValueError:
         return None
     if price <= 0:
@@ -151,7 +184,11 @@ def _row_to_observation(
     return PriceObservation(
         category=category,
         region=region,
-        tier=None,
+        # Tag every NASS row "wholesale" so the Phase 2 formula can
+        # filter or apply a known markup at lookup time. NASS publishes
+        # PRICE RECEIVED (farm-gate); retail-formula consumers must
+        # not treat these as ordinary anchors. See the module docstring.
+        tier="wholesale",
         source="usda",
         price=price,
     )
@@ -234,6 +271,6 @@ async def fetch_for_category(*, category: str, region: str) -> tuple[str, list[P
         raw_path=raw_path,
         rows_landed=len(raw_rows),
         observations=len(observations),
-        unit_filter=ACCEPTED_UNIT,
+        accepted_units=sorted(UNIT_CONVERSION_TO_LB),
     )
     return raw_path, observations
