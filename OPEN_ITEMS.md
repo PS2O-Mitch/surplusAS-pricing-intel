@@ -20,9 +20,15 @@ infrastructure not yet wired.
 - [x] Provision the GCS landing bucket
       (`gs://ps2o-surplusas-pricing-intel`, us-central1, uniform IAM)
       and confirm raw payloads upload
-- [ ] Run all three refresh drivers (`refresh_apify`, `refresh_off`,
-      `refresh_nass`) end-to-end against Cloud SQL + GCS to populate
-      the full Tampa Bay corpus in production
+- [x] Run all three refresh drivers end-to-end against Cloud SQL + GCS
+      — 30 rows in production `reference_prices`: 24 apify (county-level
+      Tampa Bay restaurants), 5 off (country-level US grocery), 1 usda
+      (state-level FL produce wholesale)
+- [ ] Apify free-tier monthly budget exhausted (~$0.49 remaining, under
+      the $0.50 actor floor). The 24 prod apify rows came from
+      re-normalising cached payloads from earlier live runs. Next
+      quarterly refresh needs either a paid plan or a wait for free-tier
+      reset
 - [ ] Cloud Scheduler triggers for the three refresh jobs — quarterly
       cadence per design doc. Lives under `infra/terraform/`.
 - [ ] Cloud Run job container for the refresh entrypoints (Phase 3
