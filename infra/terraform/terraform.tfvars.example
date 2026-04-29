@@ -1,0 +1,9 @@
+# Defaults in variables.tf already match the Phase 1 environment. Copy to
+# terraform.tfvars (gitignored) and override only when promoting to a
+# different project or region.
+
+# project_id              = "ps2o-surplusas-api"
+# region                  = "us-central1"
+# raw_landing_bucket_name = "ps2o-surplusas-pricing-intel"
+# cloud_sql_instance      = "ps2o-surplusas-api:us-central1:surplusas-db"
+# image_tag               = "v1"

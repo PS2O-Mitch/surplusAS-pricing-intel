@@ -50,6 +50,21 @@ MAX_PAGES = 30  # 3_000 USD-priced items max per call; pre-category-filter
 # product taxonomy (e.g. "en:potato-crisps") plus all parents. We match
 # against the parents we list here and accept whichever item touches
 # any tag in the set.
+#
+# Known collision: `packaged_goods` and `mixed_bag` both map to
+# `en:groceries`. OFF has no taxonomy for "miscellaneous surplus
+# grocery lot" (mixed_bag is a SurplusAS-specific concept) and
+# `en:groceries` is the broadest grocery catch-all. Splitting
+# packaged_goods into narrower tags (e.g. en:snacks, en:canned-foods,
+# en:cereals-and-potatoes) doesn't disentangle them either, since the
+# narrow tags' parent chain still includes en:groceries — so a
+# mixed_bag query would re-catch every packaged_goods item.
+# Per OPEN_ITEMS we accept this for now: both cells produce the same
+# anchor row. Phase 2's anchors.SOURCE_PREFERENCE keeps them distinct
+# at lookup time, and Phase 3 outcomes will tell us whether
+# differentiation is worth a real fix (e.g. a per-product taxonomy
+# split or a SurplusAS-side rule that mixed_bag inherits the average
+# of the four other grocery cells).
 SURPLUSAS_TO_OFF_TAGS: dict[str, frozenset[str]] = {
     "produce": frozenset({"en:fruits", "en:vegetables"}),
     "dairy": frozenset({"en:dairies"}),

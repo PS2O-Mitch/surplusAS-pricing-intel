@@ -24,22 +24,39 @@ infrastructure not yet wired.
       — 30 rows in production `reference_prices`: 24 apify (county-level
       Tampa Bay restaurants), 5 off (country-level US grocery), 1 usda
       (state-level FL produce wholesale)
-- [ ] Apify free-tier monthly budget exhausted (~$0.49 remaining, under
-      the $0.50 actor floor). The 24 prod apify rows came from
-      re-normalising cached payloads from earlier live runs. Next
-      quarterly refresh needs either a paid plan or a wait for free-tier
-      reset
-- [ ] Cloud Scheduler triggers for the three refresh jobs — quarterly
-      cadence per design doc. Lives under `infra/terraform/`.
-- [ ] Cloud Run job container for the refresh entrypoints (Phase 3
-      design but worth landing alongside Cloud Scheduler so the
-      schedules have something to run)
+- [x] Apify budget — new key with $5 budget rotated in 2026-04-27.
+      Targeted top-up refresh for the two thin counties (Hernando +
+      Pasco × 4 categories = 8 cells) at the $0.50 actor floor spent
+      ~$4, landed 11 fresh rows. Production `reference_prices` now at
+      32 rows (26 apify / 5 off / 1 usda). Hernando + Pasco now have
+      full tier coverage matching Hillsborough + Pinellas. Added
+      `--regions` / `--categories` CLI flags to `jobs.refresh_apify`
+      for future targeted top-ups
+- [x] Cloud Scheduler triggers for the three refresh jobs — landed in
+      `infra/terraform/scheduler.tf`, quarterly `0 6 1 */3 *` UTC,
+      OAuth-token invocation against Cloud Run Admin API. **Pending
+      operator `terraform apply`** (no terraform CLI in the dev
+      sandbox)
+- [x] Cloud Run job container for the refresh entrypoints — `Dockerfile`
+      at repo root (one image, three entrypoints) plus three
+      `google_cloud_run_v2_job` resources in
+      `infra/terraform/cloud_run_jobs.tf`. Dedicated workload SA
+      `pricing-intel-jobs@…` (Cloud SQL Client + GCS Object Admin +
+      Secret Manager Accessor + per-job `run.invoker`). Three Secret
+      Manager secrets created empty; operator populates versions
+      out-of-band per `infra/terraform/README.md`. **Pending operator
+      `terraform apply`**
 
 ### Data-source follow-ups
 
-- [ ] OFF: `packaged_goods` and `mixed_bag` collide because both map to
-      `en:groceries`. Either pick distinct OFF tags or accept and
-      document
+- [x] OFF: `packaged_goods` and `mixed_bag` collide because both map to
+      `en:groceries`. Accepted and documented in
+      `ingest/open_food_facts.py` — splitting `packaged_goods` into
+      narrower tags doesn't disentangle them either, since narrow
+      tags' parent chain still includes `en:groceries`. Phase 2
+      `anchors.SOURCE_PREFERENCE` keeps them distinct at lookup time;
+      Phase 3 outcomes will tell us whether real differentiation
+      pays off
 - [ ] OFF: `currency=USD` is the only working filter. Pricing in CA / EU
       / GB markets needs the corresponding currency entries (already
       mapped) but those need live verification
@@ -69,38 +86,65 @@ infrastructure not yet wired.
       midpoints — three different things in the same numeric column.
       Phase 2 formula will need source-aware lookup OR we add a
       `unit_normalised` column and convert at ingest
-- [ ] Region convention `US-<STATE>-<County>` is a soft extension of
-      the schema's "ISO country or US state" comment. Documented in
-      code; flag for Phase 2 lookup logic (county → state → country
-      fallback)
+- [x] Region convention `US-<STATE>-<County>` is a soft extension of
+      the schema's "ISO country or US state" comment. Formalised in
+      `sql/001_reference_prices.sql` header comment; matches the
+      Phase 2 fallback chain in
+      `pricing_engine.anchors.region_fallback_chain`
 
 ## Phase 2 — pricing formula + API-2.0 rewire
 
-Owner: future session. Out of scope today.
+Status: code-complete and live-verified end-to-end. Seed rows applied to
+Cloud SQL; API-2.0 Pricing Service rewired and smoke-tested locally
+against production Cloud SQL data. Awaiting deploy.
 
-- [ ] `pricing_engine/formula.py` — pure-Python implementation per the
-      design doc. Layered pressure curves (base / expiry / inventory /
-      time-of-day / merchant-floor) against `anchor_p50` from
-      `reference_prices`
-- [ ] `pricing_engine/coefficients.py` — load latest version per
-      `(category, region)` from `pricing_coefficients`, refresh every
-      10 min
-- [ ] `pricing_engine/schemas.py` — Pydantic types for `Recommendation`
-      with `applied_pressures` audit trail
-- [ ] Source-aware anchor selection — retail formulas should prefer
-      OFF / Apify rows over NASS `tier='wholesale'` rows. If only
-      wholesale is available, apply a markup factor (configurable per
-      category)
-- [ ] Region fallback — exact `(category, region)` match → state
-      `(US-FL)` → country `(US)`. Decide whether to fall back per cell
-      or fail the recommendation with a "no anchor" flag
-- [ ] Seed `pricing_coefficients` with industry rules-of-thumb per the
-      design doc (`base[bakery]=0.40`, `base[prepared_meal]=0.35`,
-      etc.)
-- [ ] Rewire `SurplusAS-API-2.0/services/pricing/` to call into
-      `pricing_engine.formula.recommend()`. Small cross-repo PR
+- [x] `pricing_engine/schemas.py` — `PiecewiseCurve`, `Coefficients`,
+      `PricingInput`, `AppliedPressures`, `Recommendation`
+- [x] `pricing_engine/formula.py` — pure-Python `recommend()` with
+      layered pressures (base + expiry + inventory + time-of-day −
+      merchant-floor), clamps to [floor, retail], quarter-dollar
+      rounding to match the existing API-2.0 service
+- [x] `pricing_engine/anchors.py` — `lookup_anchor()` with region
+      fallback (`US-FL-Hillsborough` → `US-FL` → `US`) and per-category
+      source preference (retail prefers OFF/Apify; USDA wholesale
+      applied last with category-specific markup — produce 2.0×, dairy
+      1.5×, default 1.75×)
+- [x] `pricing_engine/coefficients.py` — `load_latest()` with 10-min
+      in-process cache (negative results cached too), region fallback
+- [x] `jobs/seed_coefficients.py` — idempotent
+      `ON CONFLICT (category, region, version) DO NOTHING` seed for all
+      9 categories at country level (`US`). Three perishability tiers
+      for expiry curves (perishable / semi / shelf-stable); per-category
+      time-of-day curves (bakery peaks 10-12, dinner 17-20, etc.)
+- [x] Test coverage — 33 new tests across 5 test files (curve interp,
+      formula golden cases + clamps, source preference, region
+      fallback, wholesale markup, tier hint, cache TTL, negative cache,
+      seed idempotency, end-to-end round-trip via loader)
+- [x] Run `jobs.seed_coefficients` live against Cloud SQL — applied
+      2026-04-27, 9 rows at `region='US'`, `version=1`, `source='seed'`,
+      idempotent re-run confirmed (0 new / 9 skipped)
+- [x] Rewire `SurplusAS-API-2.0/services/pricing/` — vendored
+      `pricing_engine` under `services/pricing/engine/` (Postgres-only
+      slice; upstream pricing-intel repo stays the source of truth for
+      dialect-agnostic logic). Rewrote `agent.py` to: regex-parse the
+      listing → `lookup_anchor` → `load_latest` → `recommend()` → compose
+      response with `applied_pressures` audit trail. Deleted
+      `services/pricing/grounding.py`. Live verify against Cloud SQL:
+      Tampa Bay bakery (anchor=$15 apify US-FL-Hillsborough → $8.50) and
+      US produce (anchor $3.08 off → $2.25) both succeed. LLM call
+      removed from this service entirely
+- [ ] **Deploy & smoke-validate the rewired Pricing Service.** The
+      existing smoke test asserts `_grounding_used is True` for `bakery`
+      with default `partner_context.regulatory_region='US'`. Country-
+      level apify anchors don't exist (only county-level Tampa Bay), so
+      either update the test fixture to `US-FL-Hillsborough` or seed
+      country-level apify rows by aggregating from county data
+- [ ] LLM-rendered rationale (Phase 2.5). The current `reasoning` field
+      is a deterministic explainer built from `applied_pressures`. A
+      future revision can swap in a Gemini call for natural-language
+      output without touching the formula
 - [ ] Eval against Phase 0 hand-graded set
-      (`evals/pricing_optimize.jsonl`)
+      (`evals/pricing_optimize.jsonl`) — blocked on Phase 0 grading
 
 ## Phase 3 — outcomes feedback loop
 

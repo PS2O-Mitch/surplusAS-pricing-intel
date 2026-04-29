@@ -56,6 +56,21 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Write to local SQLite + ./tmp/ instead of Cloud SQL + GCS.",
     )
+    parser.add_argument(
+        "--regions",
+        nargs="+",
+        default=None,
+        help=(
+            "Subset of regions to refresh (default: all four Tampa Bay counties). "
+            "Useful for targeted top-ups when only some counties have thin coverage."
+        ),
+    )
+    parser.add_argument(
+        "--categories",
+        nargs="+",
+        default=None,
+        help="Subset of categories to refresh (default: bakery, prepared_meal, beverage, deli).",
+    )
     return parser.parse_args(argv)
 
 
@@ -63,11 +78,13 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     args = _parse_args(argv if argv is not None else sys.argv[1:])
     dry_run = args.dry_run or os.environ.get("DRY_RUN", "").lower() == "true"
+    regions = tuple(args.regions) if args.regions else TAMPA_BAY_REGIONS
+    categories = tuple(args.categories) if args.categories else APIFY_CATEGORIES
     results = asyncio.run(
         run_grid(
             source="apify",
-            categories=APIFY_CATEGORIES,
-            regions=TAMPA_BAY_REGIONS,
+            categories=categories,
+            regions=regions,
             dry_run=dry_run,
         )
     )

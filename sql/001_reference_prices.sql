@@ -3,11 +3,18 @@
 -- One row per (category, region, tier, source) cell, refreshed quarterly.
 -- Schema is verbatim from surplusAS-Intelligence-Reference.md ("Reference price corpus").
 
+-- region convention (extension of the design doc):
+--   <ISO country>                    e.g. US, GB
+--   <ISO country>-<subdivision>      e.g. US-FL  (state)
+--   <ISO country>-<state>-<County>   e.g. US-FL-Hillsborough
+-- Lookups walk the chain most-specific → country (Phase 2:
+-- pricing_engine.anchors.region_fallback_chain). Apify rows land at
+-- county granularity, OFF at country, NASS at state.
 CREATE TABLE IF NOT EXISTS reference_prices (
     id            BIGSERIAL PRIMARY KEY,
     category      TEXT        NOT NULL,           -- one of the 9 SurplusAS categories
-    region        TEXT        NOT NULL,           -- ISO country or US state code
-    tier          TEXT,                           -- cheap | mid | upscale (restaurants); single tier for grocery
+    region        TEXT        NOT NULL,           -- ISO country, US-<state>, or US-<state>-<County>
+    tier          TEXT,                           -- cheap | mid | upscale (restaurants); 'wholesale' for NASS; single tier for OFF grocery
     source        TEXT        NOT NULL,           -- apify | off | usda
     p25           NUMERIC     NOT NULL,
     p50           NUMERIC     NOT NULL,
